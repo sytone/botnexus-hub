@@ -113,7 +113,7 @@ Open your operator HTTPS URL as a **top-level browser page** and sign in through
 
 ### Expose the endpoints with Dev Tunnels
 
-[Microsoft Dev Tunnels](https://learn.microsoft.com/azure/developer/dev-tunnels/) can provide HTTPS addresses without opening inbound firewall ports. You can use its CLI directly; VS Code's Ports view is an optional UI for port forwarding, not a requirement. Dev Tunnels require account sign-in to create and host tunnels, and ports are private (account-authenticated) by default. **Only the connector port should allow anonymous tunnel access:** the Hub connector route itself requires each world's per-world connector access token. Do not expose the operator API anonymously or bypass the guarded ingress.
+[Microsoft Dev Tunnels](https://learn.microsoft.com/azure/developer/dev-tunnels/) can provide HTTPS addresses without opening inbound firewall ports. You can use its CLI directly; VS Code's Ports view is an optional UI for port forwarding, not a requirement. Dev Tunnels require account sign-in to create and host tunnels, and ports are private (account-authenticated) by default. That tunnel sign-in protects access to the forwarded address, but it does **not** authenticate requests to Hub or inject Hub's required `X-Hub-Proxy-Secret`. The operator route still needs a trusted preauthentication proxy; tunnel authentication does not make that proxy optional. **Only the connector port should allow anonymous tunnel access:** the Hub connector route itself requires each world's per-world connector access token. Do not expose the operator API anonymously or bypass the guarded ingress.
 
 Use a dedicated Hub host/account. Keep Compose's loopback bindings and configure your trusted authentication proxy from [secure access](#access-architecture) to listen on an unused loopback port, for example `127.0.0.1:8790`, and forward admitted operator requests to `http://127.0.0.1:8785`. It must enforce sign-in/access policy, overwrite and inject the private proxy header server-side, and preserve the browser's real `Origin`. The connector tunnel goes directly to guarded host port `8788`, not through operator sign-in:
 
@@ -132,7 +132,7 @@ devtunnel user login
 devtunnel host -p 8790 --expiration 8h
 ```
 
-The operator tunnel remains private and requires tunnel-account authentication, in addition to the proxy's own sign-in and access policy. In a second terminal, start the public connector tunnel:
+The operator tunnel remains private and requires tunnel-account authentication. The trusted proxy is still required to inject Hub's private header and enforce its configured access policy; Dev Tunnels do not replace that function. In a second terminal, start the public connector tunnel:
 
 ```sh
 devtunnel host -p 8788 --allow-anonymous --expiration 8h
