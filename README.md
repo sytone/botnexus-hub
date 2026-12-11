@@ -111,6 +111,47 @@ Open your operator HTTPS URL as a **top-level browser page** and sign in through
 
 **Keep your data:** the default database volume is `botnexushub_hub-data`; include it and private deployment settings in backups. Optional NetBird identity uses `botnexushub_netbird-state`; preserve it and back it up privately or keep an intentional re-enrollment plan. A normal redeploy keeps volumes. **Never use `compose down -v` on a configured Hub.** See [backup and recovery](docs/operations.md#persistent-data-and-backups).
 
+### Expose the endpoints with VS Code Tunnels
+
+[VS Code port forwarding](https://code.visualstudio.com/docs/debugtest/port-forwarding) can supply the two HTTPS addresses without opening inbound firewall ports. It provides transport, **not Hub's operator preauthentication**: forwarding host port `8785` directly still returns `403` for the dashboard. Do not bypass the guarded ingress or put `HUB_PROXY_SECRET` in a browser header extension.
+
+Use a dedicated Hub host/account. Remote Tunnels also grants remote development access to that host; do not enable it on a running world's host as part of Hub setup.
+
+1. **Prepare the local routes.** Keep Compose's loopback bindings. Configure your trusted authentication proxy from [secure access](#access-architecture) to listen on an unused loopback port, for example `127.0.0.1:8790`, and forward admitted operator requests to `http://127.0.0.1:8785`. It must enforce sign-in/access policy, overwrite and inject the private proxy header server-side, and preserve the browser's real `Origin`. The connector tunnel goes directly to guarded host port `8788`, not through operator sign-in.
+
+   ```text
+   Operator HTTPS tunnel  -> 127.0.0.1:8790 (your authentication proxy)
+                          -> 127.0.0.1:8785 (guarded operator ingress)
+   Connector HTTPS tunnel -> 127.0.0.1:8788 (guarded connector ingress)
+   ```
+
+   Port `8790` is an example for your separately configured proxy; this repository does not start a service there. Substitute your actual proxy port and any customized Compose host ports.
+
+2. **Open VS Code on the Hub host.** For a headless host, install the [VS Code CLI](https://code.visualstudio.com/docs/remote/tunnels), then run:
+
+   ```text
+   code tunnel
+   ```
+
+   Complete its account sign-in and open the displayed VS Code URL on your client. This connects the editor; it does not itself publish either Hub endpoint. Keep the tunnel process running. In an existing VS Code session on the Hub host, you can use the Ports view directly instead.
+
+3. **Forward both ports.** In the VS Code session whose ports resolve to the Hub host's loopback, open **Ports** in the bottom panel (or run **Ports: Focus on Ports View** from the Command Palette). Select **Forward a Port**, add `8790` and `8788`, and copy each **Forwarded Address**. Forward these local HTTP services as HTTP; the external tunnel addresses use HTTPS. Do not forward the private backend or any world portal. An editor inside an unrelated container has a different `localhost` and cannot use these host bindings directly.
+
+4. **Set visibility deliberately.** Leave the operator/proxy port **Private** for account-restricted access, in addition to the proxy's own sign-in. Private ports require the same GitHub account used to start forwarding. To allow other operators, use **Port Visibility > Public** only after your authentication proxy denies anonymous access and enforces the intended group policy. Set **only the connector port** to **Public** so unattended world connectors do not encounter tunnel-provider browser sign-in. Public tunnel visibility does not remove Hub's per-world Bearer-token requirement. If your organization's tunnel policy forbids public ports, use another connector ingress rather than disabling authentication.
+
+5. **Configure the actual external origins.** Privately edit the Hub deployment's existing `.env`, using the corresponding addresses copied from Ports, not the editor's `vscode.dev` URL:
+
+   ```dotenv
+   HUB_PUBLIC_URL=https://YOUR-OPERATOR-FORWARDED-HOST
+   HUB_CONNECTOR_PUBLIC_URL=https://YOUR-CONNECTOR-FORWARDED-HOST
+   ```
+
+   Use origin roots only, without paths or trailing slashes. Configure the authentication proxy's external URL and your identity provider's allowed callback URL for the operator origin. Apply the Hub settings through the normal [deployment procedure](docs/operations.md#deploy), preserving data and accounting for the shared ingress network namespace. Set each world's connector `url` to the connector HTTPS origin in the [registration steps below](#register-and-connect-a-world); the extension converts it to WSS and appends `/api/connect/{worldId}`. Never use the operator origin or add tokens to tunnel URLs.
+
+6. **Check both routes before enrolling real worlds.** Open the operator address as a top-level page. Confirm anonymous access cannot reach the dashboard/API, authorized access works, and an operator mutation passes the configured Origin checks. For the connector address, an ordinary root request should return `404`, not a sign-in page; validate an authenticated WebSocket upgrade using an isolated synthetic world. The tunnel must preserve `Authorization`, WebSocket upgrades and long-lived connections without login redirects or browser-warning HTML. A root `404` alone does not prove that the WebSocket route works.
+
+Keep VS Code/`code tunnel` and the port forwards running for availability. Treat these as development/demo endpoints unless you have separately arranged and verified their lifecycle and access policy. If a forwarded hostname changes, update the Hub origins, proxy/callback settings and affected connectors through their normal owner-operated procedures; do not re-enroll worlds or discard their tokens/data merely to change an address. Stop forwarding when the exposure is no longer needed.
+
 ## Install the extension into an existing world
 
 Do this **on each world's host**, using the account and existing BotNexus home that run its gateway. No separate Hub clone is needed there. This section registers/builds the extension source; the [next section](#register-and-connect-a-world) enrolls the world, saves its token and configures it.
