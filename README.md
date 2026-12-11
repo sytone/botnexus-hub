@@ -111,6 +111,48 @@ Open your operator HTTPS URL as a **top-level browser page** and sign in through
 
 **Keep your data:** the default database volume is `botnexushub_hub-data`; include it and private deployment settings in backups. Optional NetBird identity uses `botnexushub_netbird-state`; preserve it and back it up privately or keep an intentional re-enrollment plan. A normal redeploy keeps volumes. **Never use `compose down -v` on a configured Hub.** See [backup and recovery](docs/operations.md#persistent-data-and-backups).
 
+### Expose the endpoints with Dev Tunnels
+
+[Microsoft Dev Tunnels](https://learn.microsoft.com/azure/developer/dev-tunnels/) can provide HTTPS addresses without opening inbound firewall ports. You can use its CLI directly; VS Code's Ports view is an optional UI for port forwarding, not a requirement. Dev Tunnels require account sign-in to create and host tunnels, and ports are private (account-authenticated) by default. **Only the connector port should allow anonymous tunnel access:** the Hub connector route itself requires each world's per-world connector access token. Do not expose the operator API anonymously or bypass the guarded ingress.
+
+Use a dedicated Hub host/account. Keep Compose's loopback bindings and configure your trusted authentication proxy from [secure access](#access-architecture) to listen on an unused loopback port, for example `127.0.0.1:8790`, and forward admitted operator requests to `http://127.0.0.1:8785`. It must enforce sign-in/access policy, overwrite and inject the private proxy header server-side, and preserve the browser's real `Origin`. The connector tunnel goes directly to guarded host port `8788`, not through operator sign-in:
+
+```text
+Operator tunnel (private)   -> 127.0.0.1:8790 (your authentication proxy)
+                            -> 127.0.0.1:8785 (guarded operator ingress)
+Connector tunnel (anonymous)-> 127.0.0.1:8788 (guarded connector ingress)
+```
+
+Port `8790` is an example for your separately configured proxy; this repository does not start a service there. Substitute your actual proxy port and any customized Compose host ports. Do not forward the private backend on port `8785` inside the container or any world portal.
+
+Install the [Dev Tunnels CLI](https://learn.microsoft.com/azure/developer/dev-tunnels/cli-commands) on the Hub host. Sign in, then run each `host` command in its own terminal:
+
+```sh
+devtunnel user login
+devtunnel host -p 8790 --expiration 8h
+```
+
+The operator tunnel remains private and requires tunnel-account authentication, in addition to the proxy's own sign-in and access policy. In a second terminal, start the public connector tunnel:
+
+```sh
+devtunnel host -p 8788 --allow-anonymous --expiration 8h
+```
+
+`--allow-anonymous` applies only to this one-port connector tunnel. Anyone can reach its URL, but the guarded connector ingress only accepts WebSocket requests carrying that world's Hub-issued token in the `Authorization: Bearer` header. This avoids interactive GitHub/Microsoft tunnel sign-in for unattended connector clients; it does **not** make the operator API public or replace Hub's access token. Never add a token to a tunnel URL. Both commands run in the foreground: keep them running, use the HTTPS URLs they print, and stop them with `Ctrl+C` when done. These are temporary tunnels; starting them again may produce new URLs.
+
+Privately edit the Hub deployment's existing `.env`, using the printed operator and connector URLs as origin roots (no paths or trailing slashes):
+
+```dotenv
+HUB_PUBLIC_URL=https://YOUR-OPERATOR-TUNNEL-HOST
+HUB_CONNECTOR_PUBLIC_URL=https://YOUR-CONNECTOR-TUNNEL-HOST
+```
+
+Configure the authentication proxy's external URL and your identity provider's allowed callback URL for the operator origin. Apply the Hub settings through the normal [deployment procedure](docs/operations.md#deploy), preserving data and accounting for the shared ingress network namespace. Set each world's connector `url` to the connector HTTPS origin in the [registration steps below](#register-and-connect-a-world); the extension converts it to WSS and appends `/api/connect/{worldId}`. Do not use the operator origin for connectors.
+
+Before enrolling real worlds, verify the operator proxy denies anonymous access and admits only the intended users. For the connector address, an ordinary root request should return `404`; verify an authenticated WebSocket upgrade using an isolated synthetic world. Confirm the tunnel preserves `Authorization`, WebSocket upgrades and long-lived connections. A root `404` alone does not prove that the WebSocket route works.
+
+Treat these as development/demo endpoints unless you have separately arranged and verified their lifecycle and access policy. If either tunnel hostname changes, update the Hub origins, proxy/callback settings and affected connectors through their normal owner-operated procedures; do not re-enroll worlds or discard their tokens/data merely to change an address.
+
 ## Install the extension into an existing world
 
 Do this **on each world's host**, using the account and existing BotNexus home that run its gateway. No separate Hub clone is needed there. This section registers/builds the extension source; the [next section](#register-and-connect-a-world) enrolls the world, saves its token and configures it.
