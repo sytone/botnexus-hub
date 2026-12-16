@@ -1,6 +1,6 @@
 # Release verification checklist
 
-This is the gate checklist for application version **0.3.0**, not a report of passed runs. It does not certify a deployment as secure or production-ready. Record actual commands, exit codes and results against the exact reviewed source revision and `VERSION`. Do not copy counts or deployment claims from an earlier release.
+This is the gate checklist for application version **0.3.1**, not a report of passed runs. It does not certify a deployment as secure or production-ready. Record actual commands, exit codes and results against the exact reviewed source revision and `VERSION`. Do not copy counts or deployment claims from an earlier release.
 
 All app changes require Python tests, Node UI/theme tests, connector build/tests and isolated container/browser E2E before release. Recovery and ingress/access-policy checks below are separate gates, not substitutes for unit tests.
 
@@ -122,6 +122,7 @@ The browser suite needs Playwright and the browser selected by the reviewed harn
 - [ ] Browser: no native login/token/logout controls; no mutation on page load or secure-access recovery.
 - [ ] Browser: new conversation, message, question answer/cancel, portal handoff in a separate credential-free context, offline/freshness display and no uncaught page errors.
 - [ ] Browser: light/dark/system at desktop/mobile widths, safe text/links and no stored credentials.
+- [ ] Compact overview: cards start collapsed; Enter/Space toggle details; hidden actions cannot receive keyboard focus; disclosure focus and expansion survive polling and metrics refresh. Long optional summaries remain plain text and fit mobile widths. Browser-injected synthetic summary data tests rendering; connector tests separately verify saved-purpose projection.
 - [ ] Access denial/redirect/HTML/network failures hide private content and clear transient enrollment credentials without resending writes.
 
 The test portals use `http://localhost:8786` and `http://localhost:8787`. Those are synthetic-only loopback endpoints, not production access instructions.

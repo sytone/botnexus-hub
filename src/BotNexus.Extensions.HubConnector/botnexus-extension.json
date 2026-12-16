@@ -2,7 +2,7 @@
   "id": "botnexus-hub-connector",
   "name": "BotNexusHub World Connector",
   "description": "Outbound metadata, numeric metrics and three restricted Hub commands.",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "entryAssembly": "BotNexus.Extensions.HubConnector.dll",
   "extensionTypes": ["channel"],
   "configurationScopes": ["gateway"],

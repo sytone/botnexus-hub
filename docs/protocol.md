@@ -1,6 +1,6 @@
 # BotNexusHub protocol
 
-Application version **0.3.0** uses wire protocol **1**. The app is Python/FastAPI with SQLite and a same-origin static UI. The world extension is a .NET 10 hosted service with an outbound WebSocket. Hub accepts only explicit new-conversation, message and prompt-answer commands. No inbound gateway port, gateway admin credential, raw SQL, shell command or platform change is part of this protocol.
+Application version **0.3.1** uses wire protocol **1**. The app is Python/FastAPI with SQLite and a same-origin static UI. The world extension is a .NET 10 hosted service with an outbound WebSocket. Hub accepts only explicit new-conversation, message and prompt-answer commands. No inbound gateway port, gateway admin credential, raw SQL, shell command or platform change is part of this protocol.
 
 Run one Hub backend process. Routing is in memory; extra workers or replicas are not supported. Every externally admitted operator can control all enrolled worlds. Hub is not a multi-tenant identity broker or a replacement for a world's own permissions.
 
@@ -67,13 +67,13 @@ The connector sends an initial snapshot and then normally updates every 15 secon
   "worldId": "test-a",
   "name": "Workshop Alpha",
   "baseUrl": "https://world.example.com",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "observedAt": "2030-01-01T00:00:00Z",
   "agents": [
     {"id": "helper", "name": "Helper", "description": "Example agent"}
   ],
   "conversations": [
-    {"id": "c_example", "agentId": "helper", "title": "Example", "updatedAt": "2030-01-01T00:00:00Z", "status": "active", "pendingQuestion": null}
+    {"id": "c_example", "agentId": "helper", "title": "Example", "summary": "Saved conversation purpose", "updatedAt": "2030-01-01T00:00:00Z", "status": "active", "pendingQuestion": null}
   ],
   "questions": [
     {"conversationId": "c_example", "agentId": "helper", "title": "Example", "requestId": "q_example", "prompt": "Which option?", "inputType": "choice_or_free_form", "choices": [{"value": "blue", "label": "Blue"}], "allowMultiple": false, "allowFreeForm": true}
@@ -85,7 +85,7 @@ The Hub UI uses the latest normalized snapshot `baseUrl` for portal and conversa
 
 Only allowlisted, visible, enabled named agents and active, user-facing, top-level conversations are exported. Defaults are a seven-day conversation activity lookback, at most 100 conversations and at most 100 pending questions. Questions are queried separately from recent conversations, so an older unresolved question can still appear.
 
-Snapshot strings/arrays and encoded output are capped. Snapshots contain routing IDs, titles, timestamps and explicit question presentation fields, not transcripts, tool payloads, system instructions, authentication or configuration. Network content is data, never HTML or instructions for Hub. The UI uses escaped DOM text.
+Snapshot strings/arrays and encoded output are capped. Snapshots contain routing IDs, titles, timestamps, optional saved conversation purpose and explicit question presentation fields, not transcripts, tool payloads, system instructions, authentication or configuration. The optional conversation `summary` comes only from saved `Conversation.Purpose`, is trimmed and capped at 1024 characters, and is omitted when blank or by older connectors. Hub renders it as plain text, never HTML. Updating Hub does not update a world connector. Network content is data, never HTML or instructions for Hub. The UI uses escaped DOM text.
 
 **Store limitation:** `GetSummariesAsync` and `GetPendingAskUserCheckpointsAsync` in the older gateway contract have no limit/lookback argument. The connector reads those metadata sets before filtering/capping output, and checks relevant conversation metadata by ID. Output caps do not bound initial database work on a large world. It does not query full transcripts or session history. See [connector data limits](connector.md#data-limits-and-privacy).
 

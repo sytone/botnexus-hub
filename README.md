@@ -2,7 +2,7 @@
 
 **One place to see and work across your BotNexus worlds.** Run the Hub once, install the connector in each world, then choose which agents it can access.
 
-**Version 0.3.0** · [Source](https://github.com/sytone/botnexus-hub) · [Report an issue](https://github.com/sytone/botnexus-hub/issues)
+**Version 0.3.1** · [Source](https://github.com/sytone/botnexus-hub) · [Report an issue](https://github.com/sytone/botnexus-hub/issues)
 
 ## Contents
 

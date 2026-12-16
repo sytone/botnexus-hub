@@ -65,10 +65,12 @@ def fixture_context(browser, origin, **options):
         yield context
     finally:
         try:
-            # Block new network work before removing the origin guard. Drain
-            # active route.fetch/fulfill handlers before disposing their responses.
-            context.set_offline(True)
+            # Keep page-level denial in place while draining context handlers.
+            # Going offline first can cancel an active fetch before its fulfill.
+            for page in context.pages:
+                page.route('**/*', lambda route: route.abort())
             context.unroute_all(behavior='wait')
+            context.set_offline(True)
         finally:
             context.close()
 
@@ -132,6 +134,22 @@ def run(base, proxy_secret_file, output):
         require(page.locator('#login-form, #operator-token, #logout-button').count() == 0, 'Acceptance check failed')
         require(not mutations, 'Page load must never send a mutation')
         checks += 6
+        world_card = page.locator('#world-grid [data-world-id="test-a"]')
+        toggle = world_card.locator('.world-toggle')
+        details = world_card.locator('.world-details')
+        require(toggle.get_attribute('aria-expanded') == 'false' and details.is_hidden(), 'Cards must start collapsed')
+        require(details.locator('a,button').evaluate_all('(nodes)=>nodes.every(n=>n.getClientRects().length===0)'), 'Collapsed actions must be outside tab order')
+        toggle.focus()
+        toggle.press('Enter')
+        require(toggle.get_attribute('aria-expanded') == 'true' and details.is_visible(), 'Enter must expand details')
+        toggle.press('Space')
+        require(toggle.get_attribute('aria-expanded') == 'false' and details.is_hidden(), 'Space must collapse details')
+        toggle.press('Enter')
+        # Observe real five-second polling and the thirty-second metrics boundary.
+        page.evaluate('()=>new Promise(resolve=>setTimeout(resolve,31000))')
+        require(toggle.get_attribute('aria-expanded') == 'true' and details.is_visible(), 'Expansion must survive polling')
+        require(toggle.evaluate('(node)=>node===document.activeElement'), 'Disclosure focus must survive polling')
+        checks += 6
         for theme in ['light', 'dark', 'system']:
             page.evaluate('(m)=>window.__hub.theme.setMode(m)', theme)
             if theme != 'system':
@@ -168,6 +186,33 @@ def run(base, proxy_secret_file, output):
             worldpage.wait_for_load_state('networkidle', timeout=30000)
             require(worldpage.locator('body').inner_text().strip(), 'Acceptance check failed')
         checks += 2
+        # Rendering-only fixture: keep real connected worlds, add a synthetic long
+        # saved-purpose field at the read boundary. Never modify gateway state.
+        fixture_summary = '<img src=x onerror=alert(1)> ' + 'Saved synthetic purpose. ' * 45
+        def summary_fixture(route):
+            response = route.fetch(max_redirects=0, max_retries=0)
+            payload = response.json()
+            for world in payload['items']:
+                for conversation in (world.get('snapshot') or {}).get('conversations', []):
+                    if conversation.get('title') == title:
+                        conversation['summary'] = fixture_summary[:1024]
+            route.fulfill(response=response, json=payload)
+        page.route('**/api/worlds', summary_fixture)
+        page.locator('#refresh-button').click()
+        summary_node = row.locator('.conversation-summary')
+        summary_node.wait_for(state='visible', timeout=15000)
+        require(summary_node.inner_text() == fixture_summary[:1024], 'Summary must render as text')
+        require(summary_node.locator('img,script').count() == 0, 'Summary must not become HTML')
+        require(row.locator('.conversation-title').evaluate('(n)=>parseFloat(getComputedStyle(n).fontSize)>=16'), 'Conversation text must be readable')
+        require(row.evaluate('(n)=>parseFloat(getComputedStyle(n).paddingTop)<=8'), 'Conversation rows must be compact')
+        checks += 4
+        for theme in ['light', 'dark', 'system']:
+            page.evaluate('(m)=>window.__hub.theme.setMode(m)', theme)
+            page.set_viewport_size({'width': 390, 'height': 844})
+            require(page.evaluate('document.documentElement.scrollWidth <= window.innerWidth+1'), 'Expanded card and long summary must fit mobile')
+            page.screenshot(path=str(output / ('compact-mobile-' + theme + '.png')), full_page=True)
+            checks += 1
+        page.unroute('**/api/worlds', summary_fixture)
         for viewport in [{'width': 390, 'height': 844}, {'width': 1440, 'height': 1000}]:
             page.set_viewport_size(viewport)
             require(page.evaluate('document.documentElement.scrollWidth <= window.innerWidth+1'), 'Acceptance check failed')

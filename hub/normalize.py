@@ -85,6 +85,7 @@ def normalize_snapshot(frame, world: dict) -> dict:
         conversation_owners[item["id"]] = item["agentId"]
         conversations.append({
             "id": item["id"], "agentId": item["agentId"], "title": text(item.get("title"), 256),
+            "summary": text(item.get("summary"), 1024).strip() or None,
             "updatedAt": timestamp(item.get("updatedAt")), "status": "active", "pendingQuestion": None,
         })
     # Conflicting or explicitly hidden duplicate routes fail closed, regardless

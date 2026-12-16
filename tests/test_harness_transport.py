@@ -293,6 +293,7 @@ def test_portal_context_rejects_unvalidated_origins_before_creation(origin):
 def test_portal_context_blocks_workers_and_closes_on_guard_or_navigation_failure(failure):
     fake_browser = Mock()
     context = fake_browser.new_context.return_value
+    context.pages = []
     original = RuntimeError('synthetic ' + failure + ' failure')
     if failure == 'route':
         context.route.side_effect = original
@@ -323,6 +324,8 @@ def test_browser_run_closes_all_created_contexts_and_browser(failure, monkeypatc
     fake_browser = Mock()
     hub_context, world_context = Mock(), Mock()
     page, world_page = Mock(), Mock()
+    hub_context.pages = [page]
+    world_context.pages = [world_page]
     hub_context.new_page.return_value = page
     world_context.new_page.return_value = world_page
     fake_browser.new_context.side_effect = (hub_context, world_context)
@@ -342,6 +345,23 @@ def test_browser_run_closes_all_created_contexts_and_browser(failure, monkeypatc
     node('#login-form, #operator-token, #logout-button').count.return_value = 0
     node('#world-grid').inner_text.return_value = ''
     node('#connector-token').input_value.return_value = ''
+    card = node('#world-grid [data-world-id="test-a"]')
+    toggle = Mock()
+    details = Mock()
+    card.locator.side_effect = lambda selector: toggle if selector == '.world-toggle' else details
+    toggle.get_attribute.side_effect = ['false', 'true', 'false', 'true']
+    details.is_hidden.return_value = True
+    details.is_visible.return_value = True
+    details.locator.return_value.evaluate_all.return_value = True
+    toggle.evaluate.return_value = True
+    row = node('#conversation-list li').filter.return_value
+    summary = Mock()
+    summary.inner_text.return_value = ('<img src=x onerror=alert(1)> ' + 'Saved synthetic purpose. ' * 45)[:1024]
+    summary.locator.return_value.count.return_value = 0
+    title_node = Mock()
+    title_node.evaluate.return_value = True
+    row.locator.side_effect = lambda selector: summary if selector == '.conversation-summary' else title_node
+    row.evaluate.return_value = True
     node('#conversation-list li').filter.return_value.get_by_role.return_value.get_attribute.return_value = HANDOFF
     world_page.locator.return_value.inner_text.return_value = 'Synthetic portal'
     theme = [None]
@@ -403,6 +423,7 @@ def test_browser_run_closes_all_created_contexts_and_browser(failure, monkeypatc
 def test_fixture_teardown_blocks_network_and_drains_routes_before_disposal(failure):
     fake_browser = Mock()
     context = fake_browser.new_context.return_value
+    context.pages = []
     original = RuntimeError('synthetic teardown failure')
     if failure == 'offline':
         context.set_offline.side_effect = original
@@ -417,11 +438,11 @@ def test_fixture_teardown_blocks_network_and_drains_routes_before_disposal(failu
                 pass
         assert caught.value is original
     calls = [call[0] for call in context.mock_calls]
-    assert calls[:2] == ['route', 'set_offline']
-    context.set_offline.assert_called_once_with(True)
-    if failure == 'offline':
-        context.unroute_all.assert_not_called()
+    assert calls[:2] == ['route', 'unroute_all']
+    context.unroute_all.assert_called_once_with(behavior='wait')
+    if failure == 'drain':
+        context.set_offline.assert_not_called()
     else:
-        context.unroute_all.assert_called_once_with(behavior='wait')
-        assert calls[-2:] == ['unroute_all', 'close']
+        context.set_offline.assert_called_once_with(True)
+        assert calls[-2:] == ['set_offline', 'close']
     context.close.assert_called_once_with()

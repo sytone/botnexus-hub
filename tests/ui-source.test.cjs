@@ -41,7 +41,7 @@ function reply(data, { status = 200, contentType = 'application/json', redirecte
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 
 // A small DOM double runs the real app and its event handlers, without a server or credentials.
-async function appHarness({ me = verifiedSession, worlds = [], respond } = {}) {
+async function appHarness({ me = verifiedSession, worlds = [], respond, metrics } = {}) {
   const nodes = new Map();
   let focused = null;
   class Node {
@@ -63,14 +63,18 @@ async function appHarness({ me = verifiedSession, worlds = [], respond } = {}) {
       for (const child of children) { child.remove(); child.parent = this; this.children.push(child); }
     }
     replaceChildren(...children) {
-      for (const child of this.children) child.parent = null;
+      for (const child of [...this.children]) child.remove();
       this.children = [];
       this._text = '';
       this.append(...children);
       if (this.tagName === 'SELECT') this.value = this.children[0]?.value || '';
     }
+    contains(node) { return node === this || this.children.some((child) => child.contains(node)); }
     remove() {
-      if (this.parent) this.parent.children.splice(this.parent.children.indexOf(this), 1);
+      if (this.parent) {
+        if (this.contains(focused)) focused = null;
+        this.parent.children.splice(this.parent.children.indexOf(this), 1);
+      }
       this.parent = null;
     }
     insertBefore(child, before) {
@@ -139,7 +143,15 @@ async function appHarness({ me = verifiedSession, worlds = [], respond } = {}) {
   let responder = respond;
   const document = {
     visibilityState: 'visible',
-    getElementById(id) { return nodes.get(id) || null; },
+    get activeElement() { return focused; },
+    getElementById(id) {
+      if (nodes.has(id)) return nodes.get(id);
+      for (const root of nodes.values()) {
+        const found = descendants(root, (node) => node.id === id)[0];
+        if (found) return found;
+      }
+      return null;
+    },
     createElement(tag) { return new Node(tag); },
     createTextNode(value) { const node = new Node('#text'); node.textContent = value; return node; },
     querySelectorAll(selector) { assert.equal(selector, '[data-close]'); return closers; },
@@ -161,6 +173,7 @@ async function appHarness({ me = verifiedSession, worlds = [], respond } = {}) {
     },
   };
   sandbox.window = sandbox;
+  if (metrics) sandbox.__hub = { metrics: metrics(document) };
   vm.createContext(sandbox);
   vm.runInContext(source('app.js'), sandbox, { filename: 'app.js' });
   await settle();
@@ -724,6 +737,42 @@ function descendants(node, predicate) {
 function removalButton(h) {
   return descendants(h.id('world-grid'), (node) => node.getAttribute('data-action') === 'remove-world')[0];
 }
+function worldCard(h, worldId = syntheticWorld.id) {
+  return h.id('world-grid').children.find((node) => node.getAttribute('data-world-id') === worldId);
+}
+function worldToggle(h, worldId = syntheticWorld.id) {
+  const card = worldCard(h, worldId);
+  return card && descendants(card, (node) => node.getAttribute('data-action') === 'toggle-world-details')[0];
+}
+function worldDetails(h, worldId = syntheticWorld.id) {
+  return h.window.document.getElementById(worldToggle(h, worldId).getAttribute('aria-controls'));
+}
+function withClass(node, className) {
+  return descendants(node, (child) => child.className.split(/\s+/).includes(className));
+}
+function visibleText(node) {
+  if (node.hidden) return '';
+  return node.children.length ? node.children.map(visibleText).join('') : node.textContent;
+}
+
+// The metrics module has its own focused suite. This stand-in exercises the
+// real app's chart placement and keyed-tile lifecycle without unrelated APIs.
+function chartModule(document) {
+  const tiles = new Map();
+  return { attach() { return {
+    tile(world) {
+      if (!tiles.has(world.id)) {
+        const tile = document.createElement('section');
+        tile.className = 'metrics-tile';
+        tile.textContent = 'Server metric charts';
+        tiles.set(world.id, tile);
+      }
+      return tiles.get(world.id);
+    },
+    update() {},
+    clear() { for (const tile of tiles.values()) tile.replaceChildren(); tiles.clear(); },
+  }; } };
+}
 
 test('Portal handoffs prefer the latest safe connector snapshot, including retained offline data', () => {
   const h = helpers();
@@ -853,4 +902,358 @@ test('A world read started before removal cannot restore the removed card', asyn
   assert.equal(h.id('world-count').textContent, '0');
   assert.equal(removalButton(h), undefined);
   assert.equal(h.fetches.filter(({ options }) => options.method === 'DELETE').length, 1);
+});
+
+
+test('World cards start compact and expose their details through a labelled native icon button', async () => {
+  const world = { ...syntheticWorld, lastSeen: '2026-01-01T12:00:00Z', snapshot: { ...syntheticWorld.snapshot,
+    version: '1.2.3', observedAt: '2026-01-01T11:59:50Z',
+    conversations: [{ id: 'c_compact', agentId: 'helper', title: 'Recent work' }],
+    questions: [{ requestId: 'r_compact', conversationId: 'c_compact', agentId: 'helper', prompt: 'Continue?' }],
+  } };
+  for (const connected of [true, false]) {
+    const h = await appHarness({ worlds: [{ ...world, connected }], metrics: chartModule });
+    const card = worldCard(h);
+    const toggle = worldToggle(h);
+    const details = worldDetails(h);
+    assert.equal(toggle.tagName, 'BUTTON');
+    assert.equal(toggle.type, 'button');
+    assert.equal(toggle.getAttribute('aria-expanded'), 'false');
+    assert.equal(toggle.getAttribute('aria-label'), 'Expand details for Private world');
+    assert.equal(toggle.getAttribute('title'), toggle.getAttribute('aria-label'));
+    assert.equal(toggle.children.length, 1);
+    assert.equal(toggle.children[0].getAttribute('aria-hidden'), 'true');
+    assert.equal(details.id, toggle.getAttribute('aria-controls'));
+    assert.equal(details.hidden, true);
+    assert.deepEqual(card.children.filter((node) => !node.hidden).map((node) => node.className), ['world-top', 'world-metrics']);
+    assert.equal(withClass(card, 'world-avatar')[0].textContent, 'PW');
+    assert.equal(withClass(card, 'world-metrics')[0].textContent, '1 agents1 conversations1 questions');
+    assert.match(visibleText(card), connected ? /Private worldOnline/ : /Private worldOffline/);
+    assert.doesNotMatch(visibleText(card), /Server metric charts|1\.2\.3|Open world|Last seen|Snapshot|test-a|Remove world/);
+    for (const className of ['metrics-tile', 'world-id', 'world-freshness', 'world-version', 'world-footer']) {
+      assert.equal(withClass(details, className).length, 1, `${className} belongs inside the hidden details`);
+    }
+    toggle.focus();
+    await toggle.fire('click');
+    assert.equal(details.hidden, false);
+    assert.equal(toggle.getAttribute('aria-expanded'), 'true');
+    assert.equal(toggle.getAttribute('aria-label'), 'Collapse details for Private world');
+    assert.equal(toggle.getAttribute('title'), toggle.getAttribute('aria-label'));
+    for (const expected of [/Server metric charts/, /v1\.2\.3/, /Open world/, /Last seen/, /Snapshot/, /ID: test-a/, /Remove world/]) {
+      assert.match(visibleText(card), expected);
+    }
+    assert.equal(h.focused, toggle);
+    await toggle.fire('click');
+    assert.equal(details.hidden, true);
+    assert.equal(toggle.getAttribute('aria-expanded'), 'false');
+    assert.doesNotMatch(visibleText(card), /Server metric charts|Remove world/);
+    assert.equal(h.fetches.some(({ options }) => options.method !== 'GET'), false);
+  }
+});
+
+test('Each world expands and collapses independently with a unique controlled panel', async () => {
+  const second = { ...syntheticWorld, id: 'test-b', name: 'Second world', connected: false };
+  const h = await appHarness({ worlds: [syntheticWorld, second] });
+  const firstToggle = worldToggle(h);
+  const secondToggle = worldToggle(h, second.id);
+  assert.notEqual(firstToggle.getAttribute('aria-controls'), secondToggle.getAttribute('aria-controls'));
+  await firstToggle.fire('click');
+  assert.equal(firstToggle.getAttribute('aria-expanded'), 'true');
+  assert.equal(secondToggle.getAttribute('aria-expanded'), 'false');
+  assert.equal(worldDetails(h, second.id).hidden, true);
+  await secondToggle.fire('click');
+  assert.equal(worldDetails(h).hidden, false);
+  assert.equal(worldDetails(h, second.id).hidden, false);
+  await firstToggle.fire('click');
+  assert.equal(worldDetails(h).hidden, true);
+  assert.equal(secondToggle.getAttribute('aria-expanded'), 'true');
+  assert.equal(worldDetails(h, second.id).hidden, false);
+});
+
+test('Five-second polling reuses cards and keeps expansion and focused controls while updating snapshot details', async () => {
+  const second = { ...syntheticWorld, id: 'test-b', name: 'Second world' };
+  let current = [syntheticWorld, second];
+  const h = await appHarness({ worlds: current, metrics: chartModule, respond(path, options, normal) {
+    return path === '/api/worlds' ? reply({ items: current }) : normal(path);
+  } });
+  const card = worldCard(h);
+  const toggle = worldToggle(h);
+  const details = worldDetails(h);
+  const chart = withClass(details, 'metrics-tile')[0];
+  const controls = toggle.getAttribute('aria-controls');
+  await toggle.fire('click');
+  toggle.focus();
+  current = [{ ...syntheticWorld, name: 'Renamed world', connected: false, snapshot: { ...syntheticWorld.snapshot,
+    version: '2.0.0', baseUrl: 'https://correct.example.test/portal',
+    agents: [...syntheticWorld.snapshot.agents, { id: 'second-helper', name: 'Second helper' }],
+  } }, second];
+  const poll = [...h.intervals.values()].find(({ ms }) => ms === 5000);
+  assert.ok(poll, 'The real five-second read poll must be registered');
+  const before = h.fetches.filter(({ path }) => path === '/api/worlds').length;
+  poll.callback();
+  await settle();
+  assert.equal(h.fetches.filter(({ path }) => path === '/api/worlds').length, before + 1);
+  assert.equal(worldCard(h), card);
+  assert.equal(worldToggle(h), toggle);
+  assert.equal(worldDetails(h), details);
+  assert.equal(withClass(details, 'metrics-tile')[0], chart);
+  assert.equal(toggle.getAttribute('aria-controls'), controls);
+  assert.equal(toggle.getAttribute('aria-expanded'), 'true');
+  assert.equal(toggle.getAttribute('aria-label'), 'Collapse details for Renamed world');
+  assert.equal(toggle.getAttribute('title'), toggle.getAttribute('aria-label'));
+  assert.equal(h.focused, toggle);
+  assert.equal(h.window.document.activeElement, toggle);
+  assert.equal(card.getAttribute('data-connected'), 'false');
+  assert.match(visibleText(card), /Renamed worldOffline/);
+  assert.match(visibleText(card), /2 agents/);
+  assert.match(visibleText(card), /v2\.0\.0/);
+  assert.equal(descendants(details, (node) => node.tagName === 'A')[0].href, 'https://correct.example.test/portal');
+  assert.equal(worldToggle(h, second.id).getAttribute('aria-expanded'), 'false');
+  await toggle.fire('click');
+  await h.window.__hub.refresh();
+  assert.equal(worldToggle(h), toggle);
+  assert.equal(toggle.getAttribute('aria-expanded'), 'false');
+  assert.equal(details.hidden, true);
+  assert.equal(h.focused, toggle);
+});
+
+test('Expansion survives filtering away and back, including polls while a world is filtered out', async () => {
+  const second = { ...syntheticWorld, id: 'test-b', name: 'Second world' };
+  const h = await appHarness({ worlds: [syntheticWorld, second] });
+  await worldToggle(h).fire('click');
+  h.id('world-filter').value = second.id;
+  h.id('world-filter').focus();
+  await h.id('world-filter').fire('change');
+  assert.equal(worldCard(h), undefined);
+  assert.equal(worldToggle(h, second.id).getAttribute('aria-expanded'), 'false');
+  await worldToggle(h, second.id).fire('click');
+  h.id('world-filter').focus();
+  await h.window.__hub.refresh();
+  assert.equal(worldDetails(h, second.id).hidden, false);
+  h.id('world-filter').value = '';
+  await h.id('world-filter').fire('change');
+  assert.equal(worldToggle(h).getAttribute('aria-expanded'), 'true');
+  assert.equal(worldDetails(h).hidden, false);
+  assert.equal(worldToggle(h, second.id).getAttribute('aria-expanded'), 'true');
+  assert.equal(h.focused, h.id('world-filter'), 'Rendering must not steal focus from the filter');
+  h.setResponder((path, options, normal) => path === '/api/worlds' ? reply({}, { status: 503 }) : normal(path));
+  await h.window.__hub.refresh();
+  assert.match(h.id('dashboard-error').textContent, /last received data/);
+  assert.equal(worldDetails(h).hidden, false, 'A read-only refresh failure must keep expansion');
+});
+
+test('Reordered polls preserve the focused keyed expand button and never restore a removed control', async () => {
+  const second = { ...syntheticWorld, id: 'test-b', name: 'Second world' };
+  let current = [syntheticWorld, second];
+  const h = await appHarness({ respond(path, options, normal) {
+    return path === '/api/worlds' ? reply({ items: current }) : normal(path);
+  } });
+  const card = worldCard(h, second.id);
+  const toggle = worldToggle(h, second.id);
+  await toggle.fire('click');
+  toggle.focus();
+  current = [second, syntheticWorld];
+  await h.window.__hub.refresh();
+  assert.equal(h.id('world-grid').children[0], card);
+  assert.equal(worldToggle(h, second.id), toggle);
+  assert.equal(toggle.getAttribute('aria-expanded'), 'true');
+  assert.equal(h.focused, toggle, 'Moving an existing card must restore its focused control');
+  current = [syntheticWorld];
+  await h.window.__hub.refresh();
+  assert.equal(worldCard(h, second.id), undefined);
+  assert.equal(h.focused, null, 'A removed control is not a valid focus target');
+});
+
+test('Access loss clears expansion and the keyed private panels, and stale controls cannot reopen them', async () => {
+  const h = await appHarness({ worlds: [syntheticWorld], metrics: chartModule });
+  const toggle = worldToggle(h);
+  const details = worldDetails(h);
+  await toggle.fire('click');
+  toggle.focus();
+  h.setResponder((path, options, normal) => path === '/api/worlds' ? reply({}, { status: 403 }) : normal(path));
+  await h.window.__hub.refresh();
+  assert.equal(h.id('dashboard').hidden, true);
+  assert.equal(h.id('world-grid').children.length, 0);
+  assert.equal(h.window.document.getElementById(details.id), null);
+  assert.equal(details.hidden, true);
+  assert.equal(toggle.getAttribute('aria-expanded'), 'false');
+  assert.equal(h.focused, null);
+  assert.equal(h.intervals.size, 0);
+  await toggle.fire('click');
+  assert.equal(details.hidden, true);
+  assert.equal(toggle.getAttribute('aria-expanded'), 'false');
+  h.setResponder(undefined);
+  const requests = h.fetches.length;
+  await h.window.__hub.refresh();
+  assert.equal(h.fetches.length, requests, 'Restored network access must not silently reopen the session');
+});
+
+test('Successful removal forgets that world expansion without changing another world', async () => {
+  const second = { ...syntheticWorld, id: 'test-b', name: 'Second world' };
+  let current = [syntheticWorld, second];
+  const h = await appHarness({ metrics: chartModule, respond(path, options, normal) {
+    if (path === '/api/worlds/test-a' && options.method === 'DELETE') {
+      current = [second];
+      return reply('', { status: 204, contentType: '' });
+    }
+    return path === '/api/worlds' ? reply({ items: current }) : normal(path);
+  } });
+  await worldToggle(h).fire('click');
+  await worldToggle(h, second.id).fire('click');
+  const previousControls = worldToggle(h).getAttribute('aria-controls');
+  await removalButton(h).fire('click');
+  h.id('remove-world-confirm').value = syntheticWorld.id;
+  await h.id('remove-world-confirm').fire('input');
+  await h.id('remove-world-form').fire('submit');
+  assert.equal(worldCard(h), undefined);
+  assert.equal(worldDetails(h, second.id).hidden, false);
+  current = [syntheticWorld, second];
+  await h.window.__hub.refresh();
+  assert.equal(worldToggle(h).getAttribute('aria-expanded'), 'false');
+  assert.equal(worldDetails(h).hidden, true);
+  assert.notEqual(worldToggle(h).getAttribute('aria-controls'), previousControls);
+  assert.equal(worldDetails(h, second.id).hidden, false);
+  assert.equal(h.fetches.filter(({ options }) => options.method === 'DELETE').length, 1);
+});
+
+test('Snapshot removal also forgets expansion for a world hidden by the filter', async () => {
+  const second = { ...syntheticWorld, id: 'test-b', name: 'Second world' };
+  let current = [syntheticWorld, second];
+  const h = await appHarness({ respond(path, options, normal) {
+    return path === '/api/worlds' ? reply({ items: current }) : normal(path);
+  } });
+  await worldToggle(h).fire('click');
+  h.id('world-filter').value = second.id;
+  await h.id('world-filter').fire('change');
+  await worldToggle(h, second.id).fire('click');
+  current = [second];
+  await h.window.__hub.refresh();
+  current = [syntheticWorld, second];
+  await h.window.__hub.refresh();
+  h.id('world-filter').value = '';
+  await h.id('world-filter').fire('change');
+  assert.equal(worldDetails(h).hidden, true);
+  assert.equal(worldToggle(h).getAttribute('aria-expanded'), 'false');
+  assert.equal(worldDetails(h, second.id).hidden, false);
+});
+
+const compactConversation = { id: 'c_compact', agentId: 'helper', title: 'Recent work', updatedAt: '2026-01-01T12:00:00Z' };
+function worldWithConversation(conversation) {
+  return { ...syntheticWorld, snapshot: { ...syntheticWorld.snapshot, conversations: [conversation] } };
+}
+
+test('Legacy, blank and non-string conversation summaries leave no paragraph or empty spacing', async () => {
+  const h = await appHarness({ worlds: [worldWithConversation(compactConversation)] });
+  const row = h.id('conversation-list').children[0];
+  const info = withClass(row, 'conversation-info')[0];
+  assert.deepEqual(info.children.map((node) => node.tagName), ['H3', 'DIV']);
+  for (const summary of [undefined, '', ' \n\t ', null, false, 42, [], { text: 'Not a string' }]) {
+    h.setResponder((path, options, normal) => path === '/api/worlds'
+      ? reply({ items: [worldWithConversation({ ...compactConversation, summary })] }) : normal(path));
+    await h.window.__hub.refresh();
+    assert.equal(h.id('conversation-list').children[0], row);
+    assert.equal(withClass(row, 'conversation-summary').length, 0, String(summary));
+    assert.deepEqual(info.children.map((node) => node.tagName), ['H3', 'DIV']);
+  }
+});
+
+test('Conversation summary paragraphs sit immediately below the title and preserve their full plain text', async () => {
+  const summary = '  Work completed. Next step: review the updated results.  ';
+  const h = await appHarness({ worlds: [worldWithConversation({ ...compactConversation, summary })] });
+  const row = h.id('conversation-list').children[0];
+  const info = withClass(row, 'conversation-info')[0];
+  const paragraph = withClass(row, 'conversation-summary')[0];
+  assert.equal(paragraph.tagName, 'P');
+  assert.equal(info.children[1], paragraph);
+  assert.equal(info.children[0].textContent, compactConversation.title);
+  assert.equal(info.children[2].className, 'context-line');
+  assert.equal(paragraph.textContent, summary.trim());
+  assert.equal(paragraph.title, summary.trim());
+  assert.equal(paragraph.children.length, 0);
+  assert.match(info.children[2].textContent, /Private world.*Helper/);
+  assert.equal(h.fetches.some(({ options }) => options.method !== 'GET'), false);
+});
+
+test('Polling adds, updates, removes and re-adds summaries without replacing the row or disturbing a message draft', async () => {
+  let conversation = { ...compactConversation };
+  const h = await appHarness({ respond(path, options, normal) {
+    return path === '/api/worlds' ? reply({ items: [worldWithConversation(conversation)] }) : normal(path);
+  } });
+  const row = h.id('conversation-list').children[0];
+  const info = withClass(row, 'conversation-info')[0];
+  const open = descendants(row, (node) => node.getAttribute('data-action') === 'open-message')[0];
+  await open.fire('click');
+  const input = descendants(row, (node) => node.tagName === 'TEXTAREA')[0];
+  input.value = 'Keep this private draft';
+  conversation = { ...conversation, summary: 'First summary' };
+  await h.window.__hub.refresh();
+  const paragraph = withClass(row, 'conversation-summary')[0];
+  assert.ok(paragraph);
+  assert.equal(paragraph.textContent, 'First summary');
+  assert.equal(info.children[1], paragraph);
+  conversation = { ...conversation, summary: 'Updated summary', title: 'Renamed conversation' };
+  await h.window.__hub.refresh();
+  assert.equal(withClass(row, 'conversation-summary')[0], paragraph);
+  assert.equal(paragraph.textContent, 'Updated summary');
+  assert.equal(paragraph.title, 'Updated summary');
+  assert.equal(info.children[0].textContent, 'Renamed conversation');
+  for (const summary of [' \n\t ', null, undefined]) {
+    conversation = { ...conversation, summary };
+    await h.window.__hub.refresh();
+    assert.equal(withClass(row, 'conversation-summary').length, 0);
+    assert.deepEqual(info.children.map((node) => node.tagName), ['H3', 'DIV']);
+  }
+  assert.equal(paragraph.parent, null);
+  conversation = { ...compactConversation, summary: 'Summary restored' };
+  await h.window.__hub.refresh();
+  assert.equal(withClass(row, 'conversation-summary').length, 1);
+  assert.equal(info.children[1].textContent, 'Summary restored');
+  assert.equal(h.id('conversation-list').children[0], row);
+  assert.equal(input.value, 'Keep this private draft');
+  assert.equal(h.focused, input);
+  assert.equal(open.getAttribute('aria-expanded'), 'true');
+  assert.equal(withClass(row, 'message-form')[0].hidden, false);
+  assert.equal(h.fetches.some(({ options }) => options.method !== 'GET'), false);
+});
+
+test('Unsafe-looking and long summaries remain literal bounded-display text, including after updates', async () => {
+  const unsafe = '<img src=x onerror=alert(1)><script>window.injected=true</script> & <svg onload=alert(1)>';
+  const h = await appHarness({ worlds: [worldWithConversation({ ...compactConversation, summary: unsafe })] });
+  const row = h.id('conversation-list').children[0];
+  const paragraph = withClass(row, 'conversation-summary')[0];
+  assert.equal(paragraph.textContent, unsafe);
+  assert.equal(paragraph.title, unsafe);
+  assert.equal(paragraph.children.length, 0);
+  assert.equal(descendants(row, (node) => ['IMG', 'SCRIPT', 'SVG'].includes(node.tagName)).length, 0);
+  const long = `${unsafe} ${'Long plain-text summary. '.repeat(200)}`.trim();
+  h.setResponder((path, options, normal) => path === '/api/worlds'
+    ? reply({ items: [worldWithConversation({ ...compactConversation, summary: long })] }) : normal(path));
+  await h.window.__hub.refresh();
+  assert.equal(withClass(row, 'conversation-summary')[0], paragraph);
+  assert.equal(paragraph.textContent, long);
+  assert.equal(paragraph.title, long, 'The full text remains available when the display is clamped');
+  assert.equal(paragraph.children.length, 0);
+  assert.equal(h.window.injected, undefined);
+});
+
+test('Compact layout keeps independent card heights, readable conversation text and usable action targets', () => {
+  const css = source('styles.css');
+  assert.match(css, /\.world-grid\s*\{[^}]*align-items:\s*start\s*;/);
+  assert.match(css, /\.world-card\s*\{[^}]*padding:\s*10px 12px\s*;/);
+  assert.match(css, /\.world-toggle\s*\{[^}]*width:\s*32px\s*;[^}]*min-height:\s*32px\s*;/);
+  assert.match(css, /\.world-toggle\[aria-expanded="true"\] \.world-chevron\s*\{[^}]*rotate\(180deg\)/);
+  assert.match(css, /\.conversation-row\s*\{[^}]*padding:\s*8px 14px\s*;/);
+  assert.match(css, /\.conversation-row \.conversation-title\s*\{[^}]*font-size:\s*16px\s*;/);
+  assert.match(css, /\.conversation-row \.context-line\s*\{[^}]*font-size:\s*12px\s*;/);
+  const summary = css.match(/\.conversation-summary\s*\{([^}]+)\}/)?.[1];
+  assert.ok(summary);
+  assert.match(summary, /-webkit-line-clamp:\s*2\s*;/);
+  assert.match(summary, /-webkit-box-orient:\s*vertical\s*;/);
+  assert.match(summary, /overflow:\s*hidden\s*;/);
+  assert.match(summary, /overflow-wrap:\s*anywhere\s*;/);
+  assert.match(summary, /max-height:\s*2\.8em\s*;/);
+  assert.match(css, /\.row-actions\s*\{[^}]*gap:\s*8px\s*;[^}]*margin-top:\s*4px\s*;/);
+  assert.match(css, /\.row-actions \.text-link\s*\{[^}]*min-height:\s*24px\s*;/);
+  assert.match(css, /\.row-actions \.button\s*\{[^}]*min-width:\s*24px\s*;[^}]*min-height:\s*28px\s*;/);
+  assert.match(css, /@media \(max-width:\s*560px\)[\s\S]*\.row-actions \.button, \.row-actions \.text-link\s*\{[^}]*min-height:\s*32px\s*;/);
 });
