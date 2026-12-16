@@ -168,7 +168,7 @@
     authenticated: false, connectorUrl: '', epoch: 0, worlds: [], activity: [], filter: '', activeTab: 'conversations',
     loaded: false, refreshing: false, refreshAgain: false, lastRefresh: '', filterOptions: '',
     refreshTimer: null, commandTimer: null, readControllers: new Set(),
-    conversationNodes: new Map(), questionNodes: new Map(), commandNodes: new Map(),
+    worldNodes: new Map(), expandedWorlds: new Set(), conversationNodes: new Map(), questionNodes: new Map(), commandNodes: new Map(),
     commands: [], locks: new Map(), sequence: 0, starting: false, startBlocked: false,
     enrolling: false, enrollmentUnknown: false, enrollment: null, tokenRevealed: false,
     removeWorldId: '', removing: false, removalUnknown: false, worldRevision: 0,
@@ -325,6 +325,9 @@
     state.activity = [];
     state.commands = [];
     state.locks.clear();
+    state.expandedWorlds.clear();
+    for (const record of state.worldNodes.values()) updateWorldExpansion(record);
+    state.worldNodes.clear();
     state.conversationNodes.clear();
     state.questionNodes.clear();
     state.commandNodes.clear();
@@ -478,67 +481,118 @@
     if (ui.conversationDialog.open && !state.starting) syncConversationAvailability();
   }
 
-  function renderWorlds() {
-    const worlds = state.worlds.filter((world) => !state.filter || world.id === state.filter);
-    byId('world-count').textContent = String(worlds.length);
-    if (!worlds.length) {
-      ui.worldGrid.replaceChildren(empty('div', state.loaded ? 'Your next world starts here' : 'Waiting for your worlds', state.loaded ? 'Add a world and connect it to bring your workspace together.' : 'The Hub has not returned a world list yet.'));
-      return;
+  function createWorld(world) {
+    const node = el('article', 'world-card');
+    node.setAttribute('data-world-id', world.id);
+    const top = el('div', 'world-top');
+    const avatar = el('span', 'world-avatar');
+    avatar.setAttribute('aria-hidden', 'true');
+    const identity = el('div', 'world-identity');
+    const name = el('h3');
+    identity.append(name);
+    const badge = el('span', 'badge');
+    const dot = el('span', 'status-dot');
+    dot.setAttribute('aria-hidden', 'true');
+    const status = document.createTextNode('');
+    badge.append(dot, status);
+    const toggle = el('button', 'icon-button world-toggle');
+    toggle.type = 'button';
+    toggle.setAttribute('data-action', 'toggle-world-details');
+    const chevron = el('span', 'world-chevron', '⌄');
+    chevron.setAttribute('aria-hidden', 'true');
+    toggle.append(chevron);
+    top.append(avatar, identity, badge, toggle);
+    const metrics = el('div', 'world-metrics');
+    const counts = ['agents', 'conversations', 'questions'].map((label) => {
+      const metric = el('span');
+      const count = el('strong');
+      metric.append(count, document.createTextNode(` ${label}`));
+      metrics.append(metric);
+      return count;
+    });
+    const details = el('div', 'world-details');
+    details.id = `world-details-${++state.sequence}`;
+    details.hidden = true;
+    toggle.setAttribute('aria-controls', details.id);
+    const id = el('span', 'world-id', `ID: ${world.id}`);
+    const freshness = el('div', 'world-freshness');
+    const seen = el('span');
+    seen.setAttribute('data-world-last-seen', '');
+    const observed = el('span');
+    observed.setAttribute('data-world-freshness', '');
+    freshness.append(seen, observed);
+    const footer = el('div', 'world-footer');
+    const link = el('a', 'text-link', 'Open world ↗');
+    const unavailable = el('span', 'muted', 'Portal URL unavailable');
+    const version = el('span', 'world-version');
+    const remove = el('button', 'button button-quiet button-small danger-text', 'Remove world');
+    remove.type = 'button';
+    remove.setAttribute('data-action', 'remove-world');
+    footer.append(link, unavailable, version, remove);
+    details.append(id, freshness, footer);
+    node.append(top, metrics, details);
+    const record = { node, avatar, name, badge, status, toggle, counts, details, id, seen, observed, link, unavailable, version, remove, world, chart: null };
+    toggle.addEventListener('click', () => {
+      if (!state.authenticated || !worldById(record.world.id)) return;
+      if (state.expandedWorlds.has(record.world.id)) state.expandedWorlds.delete(record.world.id);
+      else state.expandedWorlds.add(record.world.id);
+      updateWorldExpansion(record);
+    });
+    remove.addEventListener('click', () => openRemoval(record.world.id));
+    return record;
+  }
+
+  function updateWorldExpansion(record) {
+    const expanded = state.expandedWorlds.has(record.world.id);
+    record.details.hidden = !expanded;
+    record.toggle.setAttribute('aria-expanded', String(expanded));
+    const label = `${expanded ? 'Collapse' : 'Expand'} details for ${record.world.name}`;
+    record.toggle.setAttribute('aria-label', label);
+    record.toggle.setAttribute('title', label);
+  }
+
+  function updateWorld(record, world) {
+    record.world = world;
+    record.node.className = `world-card${world.connected ? '' : ' is-offline'}`;
+    record.node.setAttribute('data-connected', String(world.connected));
+    record.avatar.textContent = world.name.trim().split(/\s+/).slice(0, 2).map((part) => part.slice(0, 1)).join('').toUpperCase() || 'W';
+    record.name.textContent = world.name;
+    record.name.title = world.name;
+    record.badge.className = `badge ${world.connected ? 'badge-positive' : 'badge-warning'}`;
+    record.status.textContent = world.connected ? 'Online' : 'Offline';
+    [world.agents, world.conversations, world.questions].forEach((items, index) => { record.counts[index].textContent = String(items.length); });
+    const chart = metricCharts?.tile(world);
+    if (chart && chart !== record.chart) {
+      record.chart?.remove();
+      record.details.insertBefore(chart, record.id);
+      record.chart = chart;
     }
-    ui.worldGrid.replaceChildren(...worlds.map((world) => {
-      const card = el('article', `world-card${world.connected ? '' : ' is-offline'}`);
-      card.setAttribute('data-world-id', world.id);
-      card.setAttribute('data-connected', String(world.connected));
-      const top = el('div', 'world-top');
-      const initials = world.name.trim().split(/\s+/).slice(0, 2).map((part) => part.slice(0, 1)).join('').toUpperCase() || 'W';
-      const avatar = el('span', 'world-avatar', initials);
-      avatar.setAttribute('aria-hidden', 'true');
-      const identity = el('div', 'world-identity');
-      identity.append(el('h3', '', world.name), el('span', 'world-id', world.id));
-      const badge = el('span', `badge ${world.connected ? 'badge-positive' : 'badge-warning'}`);
-      const dot = el('span', 'status-dot');
-      dot.setAttribute('aria-hidden', 'true');
-      badge.append(dot, document.createTextNode(world.connected ? 'Online' : 'Offline'));
-      top.append(avatar, identity, badge);
-      const metrics = el('div', 'world-metrics');
-      for (const [count, label] of [[world.agents.length, 'agents'], [world.conversations.length, 'conversations'], [world.questions.length, 'questions']]) {
-        const metric = el('span');
-        metric.append(el('strong', '', count), document.createTextNode(` ${label}`));
-        metrics.append(metric);
-      }
-      const freshness = el('div', 'world-freshness');
-      const seen = el('span', '', validDate(world.lastSeen) ? `Last seen ${relativeTime(world.lastSeen)}` : 'Not seen yet');
-      seen.setAttribute('data-world-last-seen', '');
-      if (validDate(world.lastSeen)) seen.title = new Date(world.lastSeen).toLocaleString();
-      const observed = el('span', '', world.hasSnapshot && validDate(world.observedAt) ? `Snapshot ${relativeTime(world.observedAt)}` : 'No snapshot yet');
-      observed.setAttribute('data-world-freshness', '');
-      const stale = world.hasSnapshot && (!validDate(world.observedAt) || Date.now() - Date.parse(world.observedAt) > 60000);
-      if (stale) {
-        observed.className = 'warning-text';
-        observed.append(document.createTextNode(' · stale'));
-      }
-      if (validDate(world.observedAt)) observed.title = new Date(world.observedAt).toLocaleString();
-      freshness.append(seen, observed);
-      const footer = el('div', 'world-footer');
-      const portal = safeWorldUrl(world.baseUrl);
-      if (portal) {
-        const link = el('a', 'text-link', 'Open world ↗');
-        setExternalLink(link, portal);
-        footer.append(link);
-      } else footer.append(el('span', 'muted', 'Portal URL unavailable'));
-      footer.append(el('span', 'world-version', world.version ? `v${world.version.replace(/^v/, '')}` : world.connected ? 'Awaiting snapshot' : 'Commands paused'));
-      const remove = el('button', 'button button-quiet button-small danger-text', 'Remove world');
-      remove.type = 'button';
-      remove.setAttribute('data-action', 'remove-world');
-      remove.setAttribute('aria-label', `Remove world ${world.name}`);
-      remove.disabled = state.removing;
-      remove.addEventListener('click', () => openRemoval(world.id));
-      footer.append(remove);
-      card.append(top, metrics);
-      if (metricCharts) card.append(metricCharts.tile(world));
-      card.append(freshness, footer);
-      return card;
-    }));
+    record.seen.textContent = validDate(world.lastSeen) ? `Last seen ${relativeTime(world.lastSeen)}` : 'Not seen yet';
+    record.seen.title = validDate(world.lastSeen) ? new Date(world.lastSeen).toLocaleString() : '';
+    const stale = world.hasSnapshot && (!validDate(world.observedAt) || Date.now() - Date.parse(world.observedAt) > 60000);
+    record.observed.textContent = `${world.hasSnapshot && validDate(world.observedAt) ? `Snapshot ${relativeTime(world.observedAt)}` : 'No snapshot yet'}${stale ? ' · stale' : ''}`;
+    record.observed.className = stale ? 'warning-text' : '';
+    record.observed.title = validDate(world.observedAt) ? new Date(world.observedAt).toLocaleString() : '';
+    const portal = safeWorldUrl(world.baseUrl);
+    setExternalLink(record.link, portal);
+    record.unavailable.hidden = Boolean(portal);
+    record.version.textContent = world.version ? `v${world.version.replace(/^v/, '')}` : world.connected ? 'Awaiting snapshot' : 'Commands paused';
+    record.remove.setAttribute('aria-label', `Remove world ${world.name}`);
+    record.remove.disabled = state.removing;
+    updateWorldExpansion(record);
+  }
+
+  function renderWorlds() {
+    const enrolled = new Set(state.worlds.map((world) => world.id));
+    for (const id of state.expandedWorlds) if (!enrolled.has(id)) state.expandedWorlds.delete(id);
+    const worlds = state.worlds.filter((world) => !state.filter || world.id === state.filter);
+    const focusedId = [...state.worldNodes].find(([, record]) => record.toggle === document.activeElement)?.[0];
+    byId('world-count').textContent = String(worlds.length);
+    keyedList(ui.worldGrid, state.worldNodes, worlds, (world) => world.id, createWorld, updateWorld,
+      empty('div', state.loaded ? 'Your next world starts here' : 'Waiting for your worlds', state.loaded ? 'Add a world and connect it to bring your workspace together.' : 'The Hub has not returned a world list yet.'));
+    // Keyed cards avoid poll churn; moving a card after reordering can still blur its button.
+    const focusedToggle = state.worldNodes.get(focusedId)?.toggle;
+    if (focusedToggle && focusedToggle !== document.activeElement) focusedToggle.focus({ preventScroll: true });
   }
 
   function clearRemoval() {
@@ -679,7 +733,7 @@
     controls.append(close, send);
     form.append(label, input, feedback, controls);
     node.append(top, actions, form);
-    const record = { node, title, context, badge, updated, link, offline, open, form, input, feedback, send, world, conversation, key };
+    const record = { node, info, title, summary: null, context, badge, updated, link, offline, open, form, input, feedback, send, world, conversation, key };
     open.addEventListener('click', () => {
       form.hidden = !form.hidden;
       open.setAttribute('aria-expanded', String(!form.hidden));
@@ -704,6 +758,18 @@
     record.world = world;
     record.conversation = conversation;
     record.title.textContent = text(conversation.title, 'Untitled conversation');
+    const summary = text(conversation.summary).trim();
+    if (summary) {
+      if (!record.summary) {
+        record.summary = el('p', 'conversation-summary');
+        record.info.insertBefore(record.summary, record.context);
+      }
+      record.summary.textContent = summary;
+      record.summary.title = summary;
+    } else if (record.summary) {
+      record.summary.remove();
+      record.summary = null;
+    }
     record.context.replaceChildren(el('span', 'context-world', world.name), document.createTextNode(' · '), el('span', '', agentName(world, conversation.agentId)));
     const waiting = world.questions.some((question) => question.conversationId === conversation.id && question.agentId === conversation.agentId) || Boolean(conversation.pendingQuestion);
     record.badge.className = `badge${waiting ? ' badge-warning' : ''}`;

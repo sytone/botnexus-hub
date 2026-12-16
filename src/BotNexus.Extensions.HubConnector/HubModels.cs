@@ -8,7 +8,8 @@ internal sealed record HubChoice(string Value, string Label, string? Description
 internal sealed record HubQuestion(string ConversationId, string AgentId, string Title, string RequestId,
     string Prompt, string InputType, IReadOnlyList<HubChoice> Choices, bool AllowMultiple, bool AllowFreeForm);
 internal sealed record HubConversation(string Id, string AgentId, string Title, DateTimeOffset UpdatedAt,
-    string Status, HubQuestion? PendingQuestion = null);
+    string Status, HubQuestion? PendingQuestion = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Summary = null);
 internal sealed record HubSnapshot(string WorldId, string Name, string BaseUrl, string Version,
     DateTimeOffset ObservedAt, IReadOnlyList<HubAgent> Agents, IReadOnlyList<HubConversation> Conversations,
     IReadOnlyList<HubQuestion> Questions, HubWorldIdentity? WorldIdentity = null, bool Truncated = false,

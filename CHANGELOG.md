@@ -1,4 +1,8 @@
 # Changelog
+## 0.3.1
+- Collapse world cards by default to name, icon, status and agent/conversation/question counts. Use the expand button for metrics, version, freshness and world actions; keep expansion and disclosure-button keyboard focus through refreshes.
+- Increase conversation title and detail text while reducing row padding. Show an optional saved description below the title, safely rendered as plain text with a two-line preview.
+- New connectors export the saved conversation purpose as optional, bounded summary metadata. Older connectors continue working without a summary. Updating the Hub does not update or restart any world; connector updates remain owner-run.
 
 ## 0.3.0
 

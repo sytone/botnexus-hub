@@ -47,7 +47,8 @@ internal sealed class HubSnapshotBuilder(HubConnectorOptions options, IConversat
             // Summary has no parent field. Recheck canonical owner, visibility and parentage by id before exporting.
             if (row is null || !HubVisibilityPolicy.AllowsConversation(row, summary.AgentId, summary.ConversationId)) continue;
             conversations.Add(new(summary.ConversationId, summary.AgentId, HubProtocol.Clamp(row.Title, 200),
-                summary.UpdatedAt.ToUniversalTime(), "active"));
+                summary.UpdatedAt.ToUniversalTime(), "active", Summary: string.IsNullOrWhiteSpace(row.Purpose)
+                    ? null : HubProtocol.Clamp(row.Purpose.Trim(), 1024)));
             if (conversations.Count == options.MaxConversations) break;
         }
 
